@@ -45,7 +45,17 @@ class SendWorkOrderMail extends Command
         $accepted = 0;
         $failed = 0;
         $unconfirmed = 0;
-        if (config('wo_mail.rbs_enabled')) {
+        $rbsEnabled = (bool) config('wo_mail.rbs_enabled');
+        $rbsStartAt = null;
+        if ($rbsEnabled && filled(config('wo_mail.rbs_start_at'))) {
+            try {
+                $rbsStartAt = Carbon::parse(config('wo_mail.rbs_start_at'), config('wo_mail.timezone'));
+            } catch (\Throwable) {
+                $this->error('WO_MAIL_RBS_START_AT debe ser una fecha y hora válida.');
+                $failed++;
+            }
+        }
+        if ($rbsEnabled && $failed === 0) {
             if (! Schema::hasTable('work_order_mail_states') || ! Schema::hasTable('work_order_mail_deliveries')) {
                 $this->error('Falta aplicar la migración de avisos de WO por correo.');
                 return self::FAILURE;
@@ -61,6 +71,9 @@ class SendWorkOrderMail extends Command
                     $query->orWhereIn('Nro_WorkOrder', $tracked);
                 }
             });
+            if ($rbsStartAt !== null) {
+                $query->where('Fecha_Envio', '>=', $rbsStartAt);
+            }
             foreach ($query->lazyById(100, 'Nro_WorkOrder') as $row) {
                 $wo = new WoLocal([
                     'nro_work_order' => $row->Nro_WorkOrder, 'estado' => $row->Estado, 'resumen' => $row->Resumen,
@@ -76,7 +89,14 @@ class SendWorkOrderMail extends Command
                     Log::warning('No se pudo procesar el aviso de WO por correo.', ['wo' => $wo->nro_work_order, 'error_type' => class_basename($e)]);
                 }
             }
-            $unconfirmed = WorkOrderMailDelivery::whereIn('status', ['pending', 'uncertain'])->where('attempts', '>', 0)->count();
+            $unconfirmed = WorkOrderMailDelivery::whereIn('status', ['pending', 'uncertain'])
+                ->where('attempts', '>', 0)
+                ->when($rbsStartAt !== null, fn ($deliveries) => $deliveries->where('created_at', '>=', $rbsStartAt))
+                ->count();
+        } elseif (! $rbsEnabled && Schema::hasTable('work_order_mail_deliveries')) {
+            WorkOrderMailDelivery::where('status', 'pending')->update([
+                'status' => 'cancelled', 'next_attempt_at' => null,
+            ]);
         }
 
         if (config('wo_mail.gpon_enabled') && GponWorkOrderMailState::available()) {
