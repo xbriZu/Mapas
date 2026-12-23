@@ -1063,7 +1063,8 @@ class ListaMensajesController extends Controller
             );
             $this->trackDatabaseReadStatus($readResult);
             $rows = is_array($readResult['data'] ?? null) ? $readResult['data'] : [];
-            if ($rows === [] && ! empty($readResult['degraded'])) {
+            $usingMirFallback = $rows === [] && ! empty($readResult['degraded']);
+            if ($usingMirFallback) {
                 $mirResult = app(ServiceMIR::class)->getListaMensajesRbsIncidents($requestedTicketLookupVariants);
                 $this->trackDatabaseReadStatus($mirResult);
                 $rows = is_array($mirResult['data'] ?? null) ? $mirResult['data'] : [];
@@ -1150,10 +1151,10 @@ class ListaMensajesController extends Controller
                 }
 
                 // sqlsrv devuelve DateTime objects para columnas datetime
-                $fechaEvento = $row['fecha_evento'] ?? null;
+                $fechaEvento = $usingMirFallback ? null : ($row['fecha_evento'] ?? null);
                 if ($fechaEvento instanceof \DateTime) {
                     $fechaEvento = Carbon::instance($fechaEvento)->format('Y-m-d H:i');
-                } else {
+                } elseif (! $usingMirFallback) {
                     $fechaEvento = $this->formatNocIncidentDateTime($fechaEvento);
                 }
 
@@ -1164,6 +1165,7 @@ class ListaMensajesController extends Controller
                     'lugar' => $lugarEvento,
                     'label' => $label,
                     'fecha_evento' => $fechaEvento,
+                    'autofill_start_time' => ! $usingMirFallback,
                     'source' => ($isTvIncident || $isHappinessScoreIncident) ? 'tv' : 'mir',
                     'preset_suggestion' => $isHappinessScoreIncident
                         ? 'tv_happiness_score'
